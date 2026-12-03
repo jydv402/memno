@@ -164,18 +164,22 @@ class ImportExport {
       final jsonString = utf8.decode(bytes);
       final json = jsonDecode(jsonString) as Map<String, dynamic>;
 
-      // Retrieves notes list
+      // Retrieves notes list and captures CodeGen before await gaps
+      final codeGen = context.mounted ? context.read<CodeGen>() : null;
       final notes = json['notes'] as List;
+      final importedCodes = <int>[];
 
       // Adds imported notes to storage
       for (final note in notes) {
         final codeData = CodeData.fromJSON(note);
         await _codeBox!.put(codeData.code, codeData);
+        importedCodes.add(codeData.code);
       }
 
-      // Reloads database box
-      if (context.mounted) {
-        context.read<CodeGen>().reloadCodeBox();
+      // Reloads database box and marks imported codes dirty for sync
+      if (codeGen != null) {
+        await codeGen.reloadCodeBox();
+        await codeGen.markCodesDirty(importedCodes);
       }
 
       // Displays success message

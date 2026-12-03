@@ -3,6 +3,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis_auth/googleapis_auth.dart' as gapis;
 import 'package:material_ui/material_ui.dart';
 
+import 'oauth_constants.dart';
 import 'sync_auth.dart';
 
 /// Android/mobile sign-in: the native account picker resolves the identity
@@ -22,10 +23,19 @@ final class GoogleAuthMobile implements SyncAuth {
   GoogleSignInAccount? _account;
   GoogleSignInClientAuthorization? _authorization;
 
-  /// Runs [GoogleSignIn.initialize] once; later calls are no-ops.
+  /// Runs [GoogleSignIn.initialize] once; later calls are no-ops. Android
+  /// requires the web client id as the server client id — Credential
+  /// Manager mints the id token against it — so fail loudly before the
+  /// consent flow instead of mid-pickup.
   Future<void> _ensureInitialized() async {
     if (_initialized) return;
-    await _signIn.initialize();
+    if (memnoWebClientId.isEmpty) {
+      throw StateError(
+        'Mobile OAuth server client id is missing; copy .env.example to '
+        '.env in the project root and fill in MEMNO_WEB_CLIENT_ID.',
+      );
+    }
+    await _signIn.initialize(serverClientId: memnoWebClientId);
     _initialized = true;
   }
 
@@ -63,11 +73,20 @@ final class GoogleAuthMobile implements SyncAuth {
   }
 
   @override
+  Future<void> invalidateClient() async {
+    _authorization = null;
+  }
+
+  @override
   Future<void> signIn() async {
     await _ensureInitialized();
-    final account =
-        await _signIn.attemptLightweightAuthentication() ??
-        await _signIn.authenticate();
+    GoogleSignInAccount? account;
+    try {
+      account = await _signIn.attemptLightweightAuthentication();
+    } catch (e) {
+      debugPrint('Lightweight sign-in skipped: $e');
+    }
+    account ??= await _signIn.authenticate();
     _account = account;
     _authorization = await account.authorizationClient.authorizeScopes(
       syncScopes,

@@ -29,12 +29,16 @@ class HapticAppBar extends StatelessWidget implements PreferredSizeWidget {
   /// is null and the route can pop.
   final bool implyLeading;
 
+  /// Optional trailing action widgets placed at the end of the bar.
+  final List<Widget>? actions;
+
   /// Creates the bar; all parameters are optional because some screens
   /// render a bare colored bar.
   const HapticAppBar({
     super.key,
     this.title,
     this.leading,
+    this.actions,
     this.backgroundColor,
     this.foregroundColor,
     this.surfaceTintColor,
@@ -45,6 +49,7 @@ class HapticAppBar extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     return AppBar(
       title: title,
+      actions: actions,
       backgroundColor: backgroundColor,
       foregroundColor: foregroundColor,
       surfaceTintColor: surfaceTintColor,

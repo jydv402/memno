@@ -33,6 +33,22 @@ jobs:
       - name: Getting Dependencies
         run: flutter pub get
 
+      - name: Create .env asset
+        shell: bash
+        run: |
+          cat << 'EOF' > .env
+          MEMNO_WEB_CLIENT_ID=${{ secrets.MEMNO_WEB_CLIENT_ID }}
+          MEMNO_ANDROID_CLIENT_ID=${{ secrets.MEMNO_ANDROID_CLIENT_ID }}
+          MEMNO_DESKTOP_CLIENT_ID=${{ secrets.MEMNO_DESKTOP_CLIENT_ID }}
+          MEMNO_DESKTOP_CLIENT_SECRET=${{ secrets.MEMNO_DESKTOP_CLIENT_SECRET }}
+          EOF
+
+      - name: Analyze & Test
+        shell: bash
+        run: |
+          flutter analyze
+          flutter test --test-randomize-ordering-seed random
+
       - name: Extract version from pubspec.yaml
         id: version
         run: |
@@ -89,6 +105,22 @@ jobs:
 
       - name: Getting Dependencies
         run: flutter pub get
+
+      - name: Create .env asset
+        shell: bash
+        run: |
+          cat << 'EOF' > .env
+          MEMNO_WEB_CLIENT_ID=${{ secrets.MEMNO_WEB_CLIENT_ID }}
+          MEMNO_ANDROID_CLIENT_ID=${{ secrets.MEMNO_ANDROID_CLIENT_ID }}
+          MEMNO_DESKTOP_CLIENT_ID=${{ secrets.MEMNO_DESKTOP_CLIENT_ID }}
+          MEMNO_DESKTOP_CLIENT_SECRET=${{ secrets.MEMNO_DESKTOP_CLIENT_SECRET }}
+          EOF
+
+      - name: Analyze & Test
+        shell: bash
+        run: |
+          flutter analyze
+          flutter test --test-randomize-ordering-seed random
 
       - name: Build Windows
         run: flutter build windows --release

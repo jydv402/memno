@@ -1,8 +1,7 @@
 
 plugins {
     id "com.android.application"
-    id "kotlin-android"
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // The Flutter Gradle Plugin must be applied after the Android Gradle plugin.
     id "dev.flutter.flutter-gradle-plugin"
 }
 
@@ -14,7 +13,9 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.jdmakes.memno"
-    compileSdk = flutter.compileSdkVersion
+    // flutter.compileSdkVersion is 36, but receive_sharing_intent requires 37.
+    // compileSdk (APIs used at build time) is independent of targetSdk/minSdk.
+    compileSdk = 37
     ndkVersion = "29.0.13599879"
 
 
@@ -62,10 +63,12 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = '17'
-    }
+}
 
+tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile).configureEach {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 flutter {

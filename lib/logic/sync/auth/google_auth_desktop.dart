@@ -36,8 +36,8 @@ final class GoogleAuthDesktop implements SyncAuth {
   gapis.ClientId get _clientId {
     if (memnoDesktopClientId.isEmpty || memnoDesktopClientSecret.isEmpty) {
       throw StateError(
-        'Desktop OAuth constants were not injected; build with '
-        '--dart-define-from-file=.env (see .env.example).',
+        'Desktop OAuth constants are missing; copy .env.example to .env in '
+        'the project root and fill in the values.',
       );
     }
     return gapis.ClientId(memnoDesktopClientId, memnoDesktopClientSecret);
@@ -51,8 +51,11 @@ final class GoogleAuthDesktop implements SyncAuth {
     final stored = await _storage.read(key: _accountKey);
     if (stored == null || stored.isEmpty) return null;
     try {
-      final map = jsonDecode(stored) as Map<String, dynamic>;
-      return Account(id: map['id'] as String, email: map['email'] as String);
+      final decoded = jsonDecode(stored);
+      if (decoded case {'id': final String id, 'email': final String email}) {
+        return Account(id: id, email: email);
+      }
+      return null;
     } catch (e) {
       debugPrint('Desktop stored account unreadable: $e');
       return null;
@@ -74,6 +77,11 @@ final class GoogleAuthDesktop implements SyncAuth {
     );
     _client = client;
     return client;
+  }
+
+  @override
+  Future<void> invalidateClient() async {
+    _closeExisting();
   }
 
   @override
@@ -115,8 +123,9 @@ final class GoogleAuthDesktop implements SyncAuth {
     if (refreshToken != null && refreshToken.isNotEmpty) {
       try {
         await http.post(
-          Uri.parse('https://oauth2.googleapis.com/revoke?token=$refreshToken'),
+          Uri.parse('https://oauth2.googleapis.com/revoke'),
           headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+          body: {'token': refreshToken},
         );
       } catch (e, st) {
         debugPrint(
@@ -137,14 +146,15 @@ final class GoogleAuthDesktop implements SyncAuth {
     try {
       final parts = idToken.split('.');
       if (parts.length < 2) return null;
-      final payload =
-          jsonDecode(
-                utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
-              )
-              as Map<String, dynamic>;
+      final decoded = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+      if (decoded is! Map<Object?, Object?>) return null;
+      final sub = decoded['sub'];
+      final email = decoded['email'];
       return Account(
-        id: payload['sub'] as String? ?? '',
-        email: payload['email'] as String? ?? '',
+        id: sub is String ? sub : '',
+        email: email is String ? email : '',
       );
     } catch (e) {
       debugPrint('Id token unreadable: $e');

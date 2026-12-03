@@ -8,6 +8,10 @@ import 'package:memno/logic/functionality/check_update.dart';
 import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/debouncer.dart';
 import 'package:memno/logic/functionality/note_list.dart';
+import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_status.dart';
+import 'package:memno/logic/sync/sync_status_formatter.dart';
+import 'package:memno/logic/sync/sync_view_model.dart';
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:memno/logic/theme/app_settings.dart';
 import 'package:memno/main.dart';
@@ -40,7 +44,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   NoteFilter _filter = NoteFilter.all;
   final TextEditingController _searchController = TextEditingController();
   String _searchedCode = '';
@@ -51,8 +55,14 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initShareIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdates());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    context.read<SyncViewModel>().onAppLifecycleChanged(state);
   }
 
   void _checkForUpdates() async {
@@ -101,6 +111,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _shareSubscription?.cancel();
     _debouncer.cancel();
     _searchController.dispose();
@@ -177,6 +188,7 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: colors.bgClr,
         foregroundColor: colors.fgClr,
         surfaceTintColor: colors.bgClr,
+        actions: const [_MobileSyncStatusAction()],
         // Settings button
         // Show the animation to the settings page
         leading: OpenContainer(
@@ -334,6 +346,66 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Compact top-right app-bar sync status indicator scoped via `select`.
+final class _MobileSyncStatusAction extends StatelessWidget {
+  const _MobileSyncStatusAction();
+
+  @override
+  Widget build(BuildContext context) {
+    final isSignedIn = context.select<SyncAuthViewModel, bool>(
+      (auth) => auth.isSignedIn,
+    );
+    if (!isSignedIn) return const SizedBox.shrink();
+
+    final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
+    final colors = Provider.of<AppColors>(context);
+
+    return switch (status) {
+      SyncInProgress(:final phase) => Tooltip(
+        message: '$phase…',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: colors.accnt,
+            ),
+          ),
+        ),
+      ),
+      SyncFailed(:final failure) => IconButton(
+        tooltip: failure.userMessage,
+        icon: Icon(Icons.sync_problem_rounded, color: colors.dangerClr),
+        onPressed: () => _triggerSync(context),
+      ),
+      SyncIdle() || SyncSucceeded() => IconButton(
+        tooltip: SyncStatusFormatter.describe(
+          status,
+          nowUtc: DateTime.now().toUtc(),
+        ),
+        icon: Icon(
+          Icons.cloud_done_outlined,
+          color: colors.fgClr.withValues(alpha: 0.7),
+          size: 20,
+        ),
+        onPressed: () => _triggerSync(context),
+      ),
+    };
+  }
+
+  Future<void> _triggerSync(BuildContext context) async {
+    context.read<AppSettings>().triggerHaptic();
+    final result = await context.read<SyncViewModel>().syncNow();
+    if (!context.mounted) return;
+    showToastMsg(
+      context,
+      SyncStatusFormatter.describe(result, nowUtc: DateTime.now().toUtc()),
     );
   }
 }

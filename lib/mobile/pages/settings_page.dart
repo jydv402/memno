@@ -6,7 +6,11 @@ import 'package:memno/mobile/components/show_toast.dart';
 import 'package:memno/logic/functionality/check_update.dart';
 import 'package:memno/logic/functionality/import_export.dart';
 import 'package:memno/logic/functionality/preview_map.dart';
-import 'package:memno/logic/sync/auth/sync_auth_controller.dart';
+import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_conflict_backup.dart';
+import 'package:memno/logic/sync/models/sync_status.dart';
+import 'package:memno/logic/sync/sync_status_formatter.dart';
+import 'package:memno/logic/sync/sync_view_model.dart';
 
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:memno/logic/theme/app_settings.dart';
@@ -81,6 +85,7 @@ class SettingsPage extends StatelessWidget {
           // Settings for Sync
           SettingsTitle(title: "Sync", textClr: colors.textClr),
           const _SyncTile(),
+          const _SyncControls(),
           // Settings for updates
           SettingsTitle(title: "Updates", textClr: colors.textClr),
           SettingsTile(
@@ -131,33 +136,112 @@ class SettingsPage extends StatelessWidget {
 }
 
 /// Google sign-in tile for the Sync section: flips between sign-in and
-/// sign-out through [SyncAuthController] and shows the account email as
+/// sign-out through [SyncAuthViewModel] and shows the account email as
 /// the subtitle when signed in.
-class _SyncTile extends StatelessWidget {
+final class _SyncTile extends StatelessWidget {
   const _SyncTile();
 
   @override
   Widget build(BuildContext context) {
-    final auth = Provider.of<SyncAuthController>(context);
-    final signedIn = auth.signedIn && auth.account != null;
+    final isBusy = context.select<SyncAuthViewModel, bool>((a) => a.isBusy);
+    final isSignedIn = context.select<SyncAuthViewModel, bool>(
+      (a) => a.isSignedIn && a.account != null,
+    );
+    final email = context.select<SyncAuthViewModel, String?>(
+      (a) => a.account?.email,
+    );
     return SettingsTile(
-      title: signedIn ? "Sign out of Google" : "Sign in with Google",
-      subtitle: signedIn
-          ? "Signed in as ${auth.account!.email}"
+      title: isSignedIn ? "Sign out of Google" : "Sign in with Google",
+      subtitle: isSignedIn && email != null
+          ? "Signed in as $email"
           : "Keeps your notes in sync across your devices",
-      onTap: auth.busy ? null : () => _toggle(context),
-      trailingIcon: signedIn ? Icons.logout_rounded : Icons.login_rounded,
+      onTap: isBusy ? null : () => _toggle(context),
+      trailingIcon: isSignedIn ? Icons.logout_rounded : Icons.login_rounded,
     );
   }
 
   Future<void> _toggle(BuildContext context) async {
-    final controller = context.read<SyncAuthController>();
-    final message = controller.signedIn
-        ? await controller.signOut()
-        : await controller.signIn();
+    final viewModel = context.read<SyncAuthViewModel>();
+    final message = viewModel.isSignedIn
+        ? await viewModel.signOut()
+        : await viewModel.signIn();
     if (context.mounted) {
       showToastMsg(context, message);
     }
+  }
+}
+
+/// Auto-sync toggle, manual sync trigger, and conflict recovery tiles shown
+/// only while a Google account is connected.
+final class _SyncControls extends StatelessWidget {
+  const _SyncControls();
+
+  @override
+  Widget build(BuildContext context) {
+    final isSignedIn = context.select<SyncAuthViewModel, bool>(
+      (a) => a.isSignedIn && a.account != null,
+    );
+    if (!isSignedIn) return const SizedBox.shrink();
+
+    final isAutoSync = context.select<SyncViewModel, bool>(
+      (vm) => vm.isAutoSyncEnabled,
+    );
+    final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
+    final backups = context.select<SyncViewModel, List<SyncConflictBackup>>(
+      (vm) => vm.conflictBackups,
+    );
+
+    return Column(
+      children: [
+        SettingsTile(
+          title: "Auto Sync",
+          subtitle: "Sync automatically on launch and after edits",
+          value: isAutoSync,
+          onChanged: (value) async {
+            await context.read<SyncViewModel>().setAutoSyncEnabled(
+              isEnabled: value,
+            );
+          },
+        ),
+        SettingsTile(
+          title: "Sync Now",
+          subtitle: SyncStatusFormatter.describe(
+            status,
+            nowUtc: DateTime.now().toUtc(),
+          ),
+          onTap: status is SyncInProgress
+              ? null
+              : () async {
+                  final result = await context.read<SyncViewModel>().syncNow();
+                  if (!context.mounted) return;
+                  showToastMsg(
+                    context,
+                    SyncStatusFormatter.describe(
+                      result,
+                      nowUtc: DateTime.now().toUtc(),
+                    ),
+                  );
+                },
+          trailingIcon: Icons.sync_rounded,
+        ),
+        if (backups.isNotEmpty)
+          SettingsTile(
+            title: "Restore Overwritten Edit (${backups.length})",
+            subtitle:
+                "Tap to save '${backups.first.losingLocalRecord.head}' as a new note",
+            onTap: () async {
+              final restoredCode = await context
+                  .read<SyncViewModel>()
+                  .restoreConflictBackup(backups.first);
+              if (!context.mounted) return;
+              if (restoredCode != null) {
+                showToastMsg(context, "Restored as #$restoredCode");
+              }
+            },
+            trailingIcon: Icons.restore_page_rounded,
+          ),
+      ],
+    );
   }
 }
 

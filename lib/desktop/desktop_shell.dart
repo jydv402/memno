@@ -8,6 +8,10 @@ import 'package:memno/desktop/pages/settings_page_pc.dart';
 import 'package:memno/desktop/components/desktop_dock.dart';
 import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/note_list.dart';
+import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_status.dart';
+import 'package:memno/logic/sync/sync_status_formatter.dart';
+import 'package:memno/logic/sync/sync_view_model.dart';
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:provider/provider.dart';
 
@@ -33,10 +37,28 @@ class DesktopShell extends StatefulWidget {
   State<DesktopShell> createState() => _DesktopShellState();
 }
 
-class _DesktopShellState extends State<DesktopShell> {
+class _DesktopShellState extends State<DesktopShell>
+    with WidgetsBindingObserver {
   /// Dock destination currently active, indexed like [NoteFilter.values]
   /// (0: all, 1: liked, 2: empty) with 3 as a pseudo-destination for Settings.
   int _selectedDestination = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    context.read<SyncViewModel>().onAppLifecycleChanged(state);
+  }
 
   /// Six-digit code of the note currently open in the detail page, or null
   /// when the grid or settings page is showing.
@@ -215,6 +237,12 @@ class _DesktopShellState extends State<DesktopShell> {
                       onSearchTap: _openSearch,
                       onNewPage: _createNewPage,
                     ),
+                  ),
+
+                  const Positioned(
+                    bottom: 24,
+                    right: 24,
+                    child: _DesktopSyncStatusButton(),
                   ),
                 ],
               ),
@@ -397,6 +425,89 @@ class _ShortcutRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Subtle bottom-right sync status trigger scoped with `context.select`.
+final class _DesktopSyncStatusButton extends StatelessWidget {
+  const _DesktopSyncStatusButton();
+
+  @override
+  Widget build(BuildContext context) {
+    final isSignedIn = context.select<SyncAuthViewModel, bool>(
+      (auth) => auth.isSignedIn,
+    );
+    if (!isSignedIn) return const SizedBox.shrink();
+
+    final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
+    final colors = Provider.of<AppColors>(context);
+
+    return switch (status) {
+      SyncInProgress(:final phase) => Tooltip(
+        message: '$phase…',
+        child: Container(
+          width: 36,
+          height: 36,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: colors.box,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: colors.accnt,
+            ),
+          ),
+        ),
+      ),
+      SyncFailed(:final failure) => IconButton(
+        tooltip: '${failure.userMessage} (Click to retry)',
+        icon: Icon(
+          Icons.sync_problem_rounded,
+          color: colors.dangerClr,
+          size: 20,
+        ),
+        style: IconButton.styleFrom(
+          backgroundColor: colors.box,
+          hoverColor: colors.pill.withValues(alpha: 0.2),
+          padding: const EdgeInsets.all(8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        onPressed: () => _syncNow(context),
+      ),
+      SyncIdle() || SyncSucceeded() => IconButton(
+        tooltip:
+            '${SyncStatusFormatter.describe(status, nowUtc: DateTime.now().toUtc())} — Click to sync now',
+        icon: Icon(
+          Icons.cloud_done_outlined,
+          color: colors.textClr.withValues(alpha: 0.5),
+          size: 20,
+        ),
+        style: IconButton.styleFrom(
+          backgroundColor: colors.box,
+          hoverColor: colors.pill.withValues(alpha: 0.2),
+          padding: const EdgeInsets.all(8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+        onPressed: () => _syncNow(context),
+      ),
+    };
+  }
+
+  Future<void> _syncNow(BuildContext context) async {
+    final result = await context.read<SyncViewModel>().syncNow();
+    if (!context.mounted) return;
+    showDesktopNotification(
+      context,
+      SyncStatusFormatter.describe(result, nowUtc: DateTime.now().toUtc()),
     );
   }
 }

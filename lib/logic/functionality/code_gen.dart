@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:memno/logic/database/code_data.dart';
 import 'package:memno/logic/database/legacy_code_data_migration.dart';
+import 'package:memno/logic/sync/sync_state_store.dart';
 import 'package:memno/logic/sync/sync_store.dart';
 
 /// Manages code and entry database operations using Hive.
@@ -12,7 +14,7 @@ import 'package:memno/logic/sync/sync_store.dart';
 ///
 /// The controller also maintains the metadata sync needs: every mutation
 /// stamps the record's UTC `updatedAt`, this device's `updatedBy`, and a
-/// monotonically rising `rev`, and records the touched code in the dirty set.
+/// monotonically rising `rev`, and persists the touched code in the dirty set.
 /// Deletions convert records to tombstones instead of erasing them so the
 /// note can be marked deleted on other devices by sync, while `codeList`
 /// hides tombstones so the UI behaves exactly as it did with hard deletes.
@@ -20,15 +22,28 @@ class CodeGen extends ChangeNotifier {
   late Box<CodeData> _codeBox;
   bool _isReady = false;
   Future<void>? _initFuture;
-  final SyncStore _syncStore = SyncStore();
+  final SyncStateStore _syncStore;
+  final DateTime Function() _now;
   String _deviceId = '';
   final Set<int> _dirtyCodes = <int>{};
+  VoidCallback? _onLocalMutation;
 
   /// Creates the controller and starts loading the `codeData` Hive box in
   /// the background; [isReady] flips once storage is available.
-  CodeGen() {
-    init();
+  CodeGen({
+    SyncStateStore? syncStore,
+    DateTime Function()? now,
+    bool autoInit = true,
+  }) : _syncStore = syncStore ?? SyncStore(),
+       _now = now ?? DateTime.now {
+    if (autoInit) {
+      init();
+    }
   }
+
+  /// Callback invoked after local mutations (never on remote-record applies)
+  /// so sync orchestration can schedule a debounced push.
+  set onLocalMutation(VoidCallback? callback) => _onLocalMutation = callback;
 
   /// Opens the `codeData` Hive box, migrates legacy auto-increment keys
   /// so every record is keyed by its own 6-digit [CodeData.code], and
@@ -86,6 +101,7 @@ class CodeGen extends ChangeNotifier {
 
     try {
       _deviceId = await _syncStore.deviceId();
+      _dirtyCodes.addAll(await _syncStore.dirtyCodes());
       await _backfillRecords();
     } catch (e, st) {
       debugPrint('CodeGen sync backfill error: $e\n$st');
@@ -130,13 +146,53 @@ class CodeGen extends ChangeNotifier {
   Set<int> get dirtyCodes => Set<int>.unmodifiable(_dirtyCodes);
 
   /// Removes [codes] — every tracked code when omitted — from the dirty
-  /// set, acknowledging that they have been pushed to the remote store.
-  void clearDirtyCodes([Iterable<int>? codes]) {
+  /// set and persists the update, acknowledging push completion.
+  Future<void> clearDirtyCodes([Iterable<int>? codes]) async {
     if (codes == null) {
       _dirtyCodes.clear();
     } else {
       _dirtyCodes.removeAll(codes);
     }
+    await _persistDirtyCodes();
+  }
+
+  /// Removes only codes whose current [CodeData.revision] still matches
+  /// [pushedRevisions], so edits made while an upload was in flight stay dirty.
+  Future<void> clearDirtyCodesForRevisions(
+    Map<int, int> pushedRevisions,
+  ) async {
+    if (pushedRevisions.isEmpty) return;
+    var changed = false;
+    for (final entry in pushedRevisions.entries) {
+      final current = _codeBox.get(entry.key);
+      if (current == null || current.revision <= entry.value) {
+        if (_dirtyCodes.remove(entry.key)) changed = true;
+      }
+    }
+    if (changed) {
+      await _persistDirtyCodes();
+    }
+  }
+
+  /// Marks [codes] (e.g. newly imported notes) as dirty and notifies sync.
+  Future<void> markCodesDirty(Iterable<int> codes) async {
+    final validCodes = codes.where(_codeBox.containsKey);
+    if (validCodes.isEmpty) return;
+    _dirtyCodes.addAll(validCodes);
+    await _persistDirtyCodes();
+    _onLocalMutation?.call();
+  }
+
+  /// Deletes already-synced tombstones in [codes] that were retired by GC.
+  Future<void> purgeTombstones(Iterable<int> codes) async {
+    final toDelete = <int>[
+      for (final code in codes)
+        if (_codeBox.get(code)?.isDeleted == true &&
+            !_dirtyCodes.contains(code))
+          code,
+    ];
+    if (toDelete.isEmpty) return;
+    await _codeBox.deleteAll(toDelete);
   }
 
   /// Returns every record in the box, tombstones included, as a fresh list
@@ -151,9 +207,8 @@ class CodeGen extends ChangeNotifier {
   /// winners — so no timestamps are stamped and the codes are not added to
   /// [dirtyCodes]: remotely applied state is not a local edit.
   Future<void> applyRemoteRecords(List<CodeData> records) async {
-    for (final record in records) {
-      await _codeBox.put(record.code, record);
-    }
+    if (records.isEmpty) return;
+    await _codeBox.putAll({for (final record in records) record.code: record});
     notifyListeners();
   }
 
@@ -162,10 +217,18 @@ class CodeGen extends ChangeNotifier {
   /// [CodeData.updatedAt], this device's [CodeData.updatedBy], and an
   /// incremented [CodeData.revision].
   void _stamp(CodeData record) {
-    record.updatedAt = DateTime.now().toUtc().millisecondsSinceEpoch;
+    record.updatedAt = _now().toUtc().millisecondsSinceEpoch;
     record.updatedBy = _deviceId;
     record.rev = record.revision + 1;
     _dirtyCodes.add(record.code);
+  }
+
+  Future<void> _persistDirtyCodes() async {
+    try {
+      await _syncStore.saveDirtyCodes(_dirtyCodes);
+    } catch (e, st) {
+      debugPrint('Persisting dirty codes failed: $e\n$st');
+    }
   }
 
   /// Returns the codes of live (non-tombstoned) notes in Hive key order;
@@ -197,16 +260,12 @@ class CodeGen extends ChangeNotifier {
       code = 100000 + (rnd.nextInt(900000));
     } while (_codeBox.containsKey(code));
 
-    final record = CodeData(
-      code,
-      [],
-      DateTime.now().toString(),
-      false,
-      "Untitled",
-    );
+    final record = CodeData(code, [], _now().toString(), false, "Untitled");
     _stamp(record);
     await _codeBox.put(code, record);
+    await _persistDirtyCodes();
     notifyListeners();
+    _onLocalMutation?.call();
     return code;
   }
 
@@ -224,7 +283,9 @@ class CodeGen extends ChangeNotifier {
     _stamp(record);
     record.deleted = true;
     await record.save();
+    await _persistDirtyCodes();
     notifyListeners();
+    _onLocalMutation?.call();
   }
 
   /// Returns the entry count for [code]; an unknown or deleted code counts
@@ -253,14 +314,16 @@ class CodeGen extends ChangeNotifier {
   }
 
   /// Flips the favorite state for [code] and persists it; a no-op for an
-  /// unknown code.
+  /// unknown or deleted code.
   Future<void> toggleLike(int code) async {
     final codeData = _codeBox.get(code);
-    if (codeData == null) return;
+    if (codeData == null || codeData.isDeleted) return;
     _stamp(codeData);
     codeData.liked = !codeData.liked;
     await codeData.save();
+    await _persistDirtyCodes();
     notifyListeners();
+    _onLocalMutation?.call();
   }
 
   /// Returns the live entry list for [code], or an empty list when the code
@@ -276,15 +339,17 @@ class CodeGen extends ChangeNotifier {
   }
 
   /// Writes [head] as the title of [code], bumps its edit date, and
-  /// persists both; a no-op for an unknown code.
+  /// persists both; a no-op for an unknown or deleted code.
   Future<void> addHead(int code, String head) async {
     final codeData = _codeBox.get(code);
-    if (codeData == null) return;
+    if (codeData == null || codeData.isDeleted) return;
     _stamp(codeData);
     codeData.head = head;
-    codeData.date = DateTime.now().toString();
+    codeData.date = _now().toString();
     await codeData.save();
+    await _persistDirtyCodes();
     notifyListeners();
+    _onLocalMutation?.call();
   }
 
   /// Returns the title of [code], or `"Untitled"` when the code is unknown,
@@ -296,15 +361,17 @@ class CodeGen extends ChangeNotifier {
   }
 
   /// Appends [link] to the entry list of [code], bumps its edit date, and
-  /// persists both; a no-op for an unknown code.
+  /// persists both; a no-op for an unknown or deleted code.
   Future<void> addLink(int code, String link) async {
     final codeData = _codeBox.get(code);
-    if (codeData == null) return;
+    if (codeData == null || codeData.isDeleted) return;
     _stamp(codeData);
     codeData.links.add(link);
-    codeData.date = DateTime.now().toString();
+    codeData.date = _now().toString();
     await codeData.save();
+    await _persistDirtyCodes();
     notifyListeners();
+    _onLocalMutation?.call();
   }
 
   /// Replaces the entry at [index] of [code] with [newLink], bumps its edit
@@ -315,13 +382,15 @@ class CodeGen extends ChangeNotifier {
   /// throwing, so a stale UI can never crash the storage layer.
   Future<void> editLink(int code, int index, String newLink) async {
     final codeData = _codeBox.get(code);
-    if (codeData == null) return;
-    if (codeData.links.length > index) {
+    if (codeData == null || codeData.isDeleted) return;
+    if (index >= 0 && index < codeData.links.length) {
       _stamp(codeData);
       codeData.links[index] = newLink;
-      codeData.date = DateTime.now().toString();
+      codeData.date = _now().toString();
       await codeData.save();
+      await _persistDirtyCodes();
       notifyListeners();
+      _onLocalMutation?.call();
     }
   }
 
@@ -335,13 +404,15 @@ class CodeGen extends ChangeNotifier {
   /// `note_operations.dart` instead.
   Future<void> deleteLink(int code, int index) async {
     final codeData = _codeBox.get(code);
-    if (codeData == null) return;
-    if (codeData.links.length > index) {
+    if (codeData == null || codeData.isDeleted) return;
+    if (index >= 0 && index < codeData.links.length) {
       _stamp(codeData);
       codeData.links.removeAt(index);
-      codeData.date = DateTime.now().toString();
+      codeData.date = _now().toString();
       await codeData.save();
+      await _persistDirtyCodes();
       notifyListeners();
+      _onLocalMutation?.call();
     }
   }
 
@@ -353,11 +424,17 @@ class CodeGen extends ChangeNotifier {
   /// `clearAllWithPreviews` in `note_operations.dart` for the wipe-all
   /// variant that also frees preview storage.
   Future<void> clearAll() async {
+    var didMutate = false;
     for (final record in _codeBox.values) {
       if (record.isDeleted) continue;
       _stamp(record);
       record.deleted = true;
       await record.save();
+      didMutate = true;
+    }
+    if (didMutate) {
+      await _persistDirtyCodes();
+      _onLocalMutation?.call();
     }
     notifyListeners();
   }

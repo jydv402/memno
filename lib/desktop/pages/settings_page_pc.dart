@@ -4,7 +4,11 @@ import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/import_export.dart';
 import 'package:memno/logic/functionality/note_operations.dart';
 import 'package:memno/logic/functionality/preview_map.dart';
-import 'package:memno/logic/sync/auth/sync_auth_controller.dart';
+import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_conflict_backup.dart';
+import 'package:memno/logic/sync/models/sync_status.dart';
+import 'package:memno/logic/sync/sync_status_formatter.dart';
+import 'package:memno/logic/sync/sync_view_model.dart';
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:memno/logic/theme/app_settings.dart';
 import 'package:provider/provider.dart';
@@ -538,29 +542,30 @@ class _PreviewCacheCardState extends State<_PreviewCacheCard> {
   }
 }
 
-/// Google sign-in card for the Sync section: shows the account when
-/// signed in and flips between sign-in and sign-out through
-/// [SyncAuthController], which owns the busy state and outcome messages.
-class _SyncCard extends StatelessWidget {
+/// Google Drive sync card: sign-in/out through [SyncAuthViewModel], auto-sync
+/// toggle, manual sync trigger, status line, and conflict recovery controls.
+final class _SyncCard extends StatelessWidget {
   const _SyncCard();
 
   @override
   Widget build(BuildContext context) {
     final colors = Provider.of<AppColors>(context);
-    final auth = Provider.of<SyncAuthController>(context);
-    final signedIn = auth.signedIn && auth.account != null;
+    final isBusy = context.select<SyncAuthViewModel, bool>((a) => a.isBusy);
+    final isSignedIn = context.select<SyncAuthViewModel, bool>(
+      (a) => a.isSignedIn && a.account != null,
+    );
+    final email = context.select<SyncAuthViewModel, String?>(
+      (a) => a.account?.email,
+    );
 
     return _SettingsCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            signedIn
-                ? 'Your notes will sync across your devices through your '
-                      'Google Drive.'
-                : 'Connect your Google account to keep your notes in sync '
-                      'across your devices. Syncing starts rolling out soon; '
-                      'signing in now just prepares it.',
+            isSignedIn
+                ? 'Your notes sync across your devices through your Google Drive.'
+                : 'Connect your Google account to keep your notes in sync across your devices.',
             style: TextStyle(
               fontFamily: 'GoogleSans',
               fontSize: 14,
@@ -572,8 +577,8 @@ class _SyncCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  signedIn
-                      ? 'Signed in as ${auth.account!.email}'
+                  isSignedIn && email != null
+                      ? 'Signed in as $email'
                       : 'No Google account connected.',
                   style: TextStyle(
                     fontFamily: 'GoogleSans',
@@ -582,7 +587,7 @@ class _SyncCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (auth.busy) ...[
+              if (isBusy) ...[
                 const SizedBox(width: 12),
                 SizedBox(
                   width: 18,
@@ -595,25 +600,159 @@ class _SyncCard extends StatelessWidget {
                 const SizedBox(width: 12),
               ],
               _SettingsButton(
-                icon: signedIn ? Icons.logout_rounded : Icons.login_rounded,
-                label: signedIn ? 'Sign out' : 'Sign in',
-                onPressed: auth.busy ? null : () => _toggle(context),
+                icon: isSignedIn ? Icons.logout_rounded : Icons.login_rounded,
+                label: isSignedIn ? 'Sign out' : 'Sign in',
+                onPressed: isBusy ? null : () => _toggle(context),
               ),
             ],
           ),
+          if (isSignedIn) const _DesktopSyncDetails(),
         ],
       ),
     );
   }
 
   Future<void> _toggle(BuildContext context) async {
-    final controller = context.read<SyncAuthController>();
-    final message = controller.signedIn
-        ? await controller.signOut()
-        : await controller.signIn();
+    final viewModel = context.read<SyncAuthViewModel>();
+    final message = viewModel.isSignedIn
+        ? await viewModel.signOut()
+        : await viewModel.signIn();
     if (context.mounted) {
       showDesktopNotification(context, message);
     }
+  }
+}
+
+/// Signed-in sync controls scoped via `context.select` so status ticks do not
+/// rebuild sibling settings cards.
+final class _DesktopSyncDetails extends StatelessWidget {
+  const _DesktopSyncDetails();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Provider.of<AppColors>(context);
+    final isAutoSync = context.select<SyncViewModel, bool>(
+      (vm) => vm.isAutoSyncEnabled,
+    );
+    final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
+    final backups = context.select<SyncViewModel, List<SyncConflictBackup>>(
+      (vm) => vm.conflictBackups,
+    );
+    final statusText = SyncStatusFormatter.describe(
+      status,
+      nowUtc: DateTime.now().toUtc(),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        const Divider(height: 1),
+        const SizedBox(height: 16),
+        _TitleControlRow(
+          title: 'Auto Sync',
+          control: Switch(
+            value: isAutoSync,
+            onChanged: (value) => context
+                .read<SyncViewModel>()
+                .setAutoSyncEnabled(isEnabled: value),
+            activeThumbColor: colors.accnt,
+            activeTrackColor: colors.accnt.withValues(alpha: 0.3),
+            inactiveThumbColor: colors.thumbClr,
+            trackOutlineColor: WidgetStateProperty.all(
+              colors.switchTrackOutlineClr,
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                statusText,
+                style: TextStyle(
+                  fontFamily: 'GoogleSans',
+                  fontSize: 13,
+                  color: status is SyncFailed
+                      ? colors.dangerClr
+                      : colors.textClr.withValues(alpha: 0.6),
+                ),
+              ),
+            ),
+            if (status is SyncInProgress) ...[
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: colors.accnt,
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+            _SettingsButton(
+              icon: Icons.sync_rounded,
+              label: 'Sync now',
+              onPressed: status is SyncInProgress
+                  ? null
+                  : () async {
+                      final result = await context
+                          .read<SyncViewModel>()
+                          .syncNow();
+                      if (!context.mounted) return;
+                      showDesktopNotification(
+                        context,
+                        SyncStatusFormatter.describe(
+                          result,
+                          nowUtc: DateTime.now().toUtc(),
+                        ),
+                      );
+                    },
+            ),
+          ],
+        ),
+        if (backups.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  "${backups.length} overwritten edit backup(s): '${backups.first.losingLocalRecord.head}'",
+                  style: TextStyle(
+                    fontFamily: 'GoogleSans',
+                    fontSize: 13,
+                    color: colors.warningClr,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _SettingsButton(
+                icon: Icons.restore_page_rounded,
+                label: 'Restore',
+                onPressed: () async {
+                  final code = await context
+                      .read<SyncViewModel>()
+                      .restoreConflictBackup(backups.first);
+                  if (!context.mounted) return;
+                  if (code != null) {
+                    showDesktopNotification(context, 'Restored as #$code');
+                  }
+                },
+              ),
+              const SizedBox(width: 8),
+              _SettingsButton(
+                icon: Icons.close_rounded,
+                label: 'Dismiss',
+                onPressed: () => context
+                    .read<SyncViewModel>()
+                    .dismissConflictBackup(backups.first),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
   }
 }
 

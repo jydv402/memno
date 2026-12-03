@@ -1,15 +1,3 @@
-buildscript {
-    ext.kotlin_version = '2.2.20'
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-    classpath 'com.android.tools.build:gradle:8.10.0'
-    classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
-}
-}
-
 allprojects {
     repositories {
         google()
@@ -22,31 +10,23 @@ subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
 
-// subprojects {
-//     project.evaluationDependsOn(":app")
-    
-// }
-
 subprojects {
-    // Only apply this to plugins / libraries, not the main app
-    if (project.name != "app") {
-        
-        // Force Kotlin to target Java 17
-        project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-            kotlinOptions {
-                jvmTarget = "17"
-            }
-        }
+    project.evaluationDependsOn(":app")
+}
 
-        // Force Android Java Compilation to Version 17
-        project.afterEvaluate {
-            if (project.hasProperty("android")) {
-                project.android {
-                    compileOptions {
-                        sourceCompatibility JavaVersion.VERSION_17
-                        targetCompatibility JavaVersion.VERSION_17
-                    }
-                }
+// Legacy plugins that hardpin an old compileSdk (e.g.
+// update_checker_bottom_sheet 0.0.7 pins 34) fail AAR metadata checks
+// against androidx.core 1.16+, which requires 35+. Raise every plugin
+// module to the app's compileSdk — higher is always backward compatible.
+// `:app` (and anything else already evaluated, e.g. via
+// evaluationDependsOn) cannot take an afterEvaluate callback, and the
+// app pins its own compileSdk anyway.
+subprojects { proj ->
+    if (!proj.state.executed) {
+        proj.afterEvaluate {
+            def androidExt = proj.extensions.findByName("android")
+            if (androidExt != null) {
+                androidExt.compileSdk = 37
             }
         }
     }

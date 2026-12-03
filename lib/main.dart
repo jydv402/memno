@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path/path.dart' as p;
@@ -12,7 +13,12 @@ import 'package:memno/logic/functionality/preview_map.dart';
 import 'package:memno/logic/sync/auth/google_auth_desktop.dart';
 import 'package:memno/logic/sync/auth/google_auth_mobile.dart';
 import 'package:memno/logic/sync/auth/sync_auth.dart';
-import 'package:memno/logic/sync/auth/sync_auth_controller.dart';
+import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/drive/drive_remote_gateway.dart';
+import 'package:memno/logic/sync/remote_store.dart';
+import 'package:memno/logic/sync/sync_state_store.dart';
+import 'package:memno/logic/sync/sync_store.dart';
+import 'package:memno/logic/sync/sync_view_model.dart';
 import 'package:memno/desktop/desktop_shell.dart';
 import 'package:memno/mobile/home.dart';
 import 'package:memno/logic/theme/app_colors.dart';
@@ -33,6 +39,15 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 /// the controllers surface their own empty state.
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Load the gitignored .env (bundled as an asset) so the sync OAuth
+  // constants are available without any run flag. Tolerant: a missing or
+  // malformed file only means sign-in constants stay empty, which the
+  // desktop auth surfaces with an actionable message at sign-in time.
+  try {
+    await dotenv.load(fileName: '.env');
+  } catch (e, st) {
+    debugPrint('.env not loaded (sync sign-in stays unavailable): $e\n$st');
+  }
   // Initialize Hive and register adapters
   try {
     if (!kIsWeb &&
@@ -66,7 +81,11 @@ void main() async {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (context) => CodeGen()),
+        Provider<SyncStateStore>(create: (_) => SyncStore()),
+        ChangeNotifierProvider<CodeGen>(
+          create: (context) =>
+              CodeGen(syncStore: context.read<SyncStateStore>()),
+        ),
         ChangeNotifierProvider(create: (context) => PreviewMap()),
         ChangeNotifierProvider(create: (context) => AppSettings()),
         ChangeNotifierProxyProvider<AppSettings, AppColors>(
@@ -79,8 +98,19 @@ void main() async {
               ? GoogleAuthDesktop() as SyncAuth
               : GoogleAuthMobile(),
         ),
-        ChangeNotifierProvider<SyncAuthController>(
-          create: (context) => SyncAuthController(context.read<SyncAuth>()),
+        ChangeNotifierProvider<SyncAuthViewModel>(
+          create: (context) => SyncAuthViewModel(context.read<SyncAuth>()),
+        ),
+        Provider<RemoteStore>(
+          create: (context) => DriveRemoteGateway(context.read<SyncAuth>()),
+        ),
+        ChangeNotifierProvider<SyncViewModel>(
+          create: (context) => SyncViewModel(
+            codeGen: context.read<CodeGen>(),
+            authViewModel: context.read<SyncAuthViewModel>(),
+            remote: context.read<RemoteStore>(),
+            store: context.read<SyncStateStore>(),
+          ),
         ),
       ],
       child: const MyApp(),
