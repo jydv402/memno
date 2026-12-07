@@ -112,6 +112,21 @@ final class SyncStore implements SyncStateStore {
   );
 
   @override
+  Future<bool> isLiveSyncEnabled(String accountId) async {
+    final raw = await value(_accountKey(accountId, 'live_sync_enabled'));
+    return raw == null ? true : raw == '1';
+  }
+
+  @override
+  Future<void> setLiveSyncEnabled(
+    String accountId, {
+    required bool isEnabled,
+  }) => setValue(
+    _accountKey(accountId, 'live_sync_enabled'),
+    isEnabled ? '1' : '0',
+  );
+
+  @override
   Future<List<SyncConflictBackup>> conflictBackups(String accountId) async {
     final raw = await value(_accountKey(accountId, 'conflict_backups'));
     if (raw == null || raw.isEmpty) return const <SyncConflictBackup>[];

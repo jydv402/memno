@@ -27,7 +27,8 @@ import 'sync_state_store.dart';
 final class SyncViewModel extends ChangeNotifier {
   static const int _maxCasAttempts = 3;
   static const int _maxConflictBackups = 20;
-  static const Duration _editDebounceDelay = Duration(seconds: 15);
+  static const Duration _editDebounceDelay = Duration(seconds: 2);
+  static const Duration _livePollingInterval = Duration(seconds: 20);
   static const Duration _minPollingInterval = Duration(minutes: 10);
   static const Duration _maxPollingInterval = Duration(minutes: 30);
 
@@ -49,11 +50,15 @@ final class SyncViewModel extends ChangeNotifier {
 
   String? _boundAccountId;
   bool _isAutoSyncEnabled = true;
+  bool _isLiveSyncEnabled = true;
   DateTime? _lastSyncedAtUtc;
   SyncStatus _status = const SyncIdle();
   List<SyncConflictBackup> _conflictBackups = const <SyncConflictBackup>[];
   int _consecutiveFailures = 0;
   Duration _pollingInterval = _minPollingInterval;
+  DateTime? _rateLimitedUntilUtc;
+  int _rateLimitNoticeCount = 0;
+  String? _rateLimitNoticeMessage;
 
   /// Creates the sync ViewModel and hooks local mutations, auth changes, and
   /// database readiness.
@@ -81,6 +86,9 @@ final class SyncViewModel extends ChangeNotifier {
   /// Whether automatic sync (startup, edit debounce, periodic, resume) is on.
   bool get isAutoSyncEnabled => _isAutoSyncEnabled;
 
+  /// Whether live foreground polling (~20s metadata checks) is enabled.
+  bool get isLiveSyncEnabled => _isLiveSyncEnabled;
+
   /// Timestamp of the last completed sync for the signed-in account, if any.
   DateTime? get lastSyncedAtUtc => _lastSyncedAtUtc;
 
@@ -89,6 +97,20 @@ final class SyncViewModel extends ChangeNotifier {
 
   /// Whether a sync cycle is actively running.
   bool get isSyncing => _status is SyncInProgress;
+
+  /// Monotonic counter incremented when a Drive quota/rate-limit notice should
+  /// be surfaced to the user.
+  int get rateLimitNoticeCount => _rateLimitNoticeCount;
+
+  /// Latest user-facing notice message associated with [rateLimitNoticeCount].
+  String get rateLimitNoticeMessage =>
+      _rateLimitNoticeMessage ?? SyncRateLimitFailure.defaultUserMessage;
+
+  /// Whether Drive API cooldown is currently active after a rate-limit error.
+  bool get isRateLimited {
+    final until = _rateLimitedUntilUtc;
+    return until != null && _now().toUtc().isBefore(until);
+  }
 
   /// Runs a sync cycle immediately (manual or automatic), coalescing
   /// overlapping triggers behind the active cycle.
@@ -104,6 +126,13 @@ final class SyncViewModel extends ChangeNotifier {
       return Future<SyncStatus>.value(_status);
     }
     if (!isManual && !_isAutoSyncEnabled) {
+      return Future<SyncStatus>.value(_status);
+    }
+    if (isRateLimited) {
+      if (isManual) {
+        _rateLimitNoticeCount++;
+        _safeNotify();
+      }
       return Future<SyncStatus>.value(_status);
     }
 
@@ -133,6 +162,21 @@ final class SyncViewModel extends ChangeNotifier {
       _retryTimer?.cancel();
     } else {
       _schedulePeriodicSync();
+      unawaited(syncNow(isManual: false));
+    }
+    _safeNotify();
+  }
+
+  /// Toggles live foreground polling (~20s metadata checks) for the active
+  /// account.
+  Future<void> setLiveSyncEnabled({required bool isEnabled}) async {
+    _isLiveSyncEnabled = isEnabled;
+    final accountId = _boundAccountId;
+    if (accountId != null) {
+      await _store.setLiveSyncEnabled(accountId, isEnabled: isEnabled);
+    }
+    _schedulePeriodicSync();
+    if (isEnabled && _isAutoSyncEnabled && _authViewModel.isSignedIn) {
       unawaited(syncNow(isManual: false));
     }
     _safeNotify();
@@ -222,6 +266,7 @@ final class SyncViewModel extends ChangeNotifier {
 
   Future<void> _bindAccountAndSync(Account account) async {
     _isAutoSyncEnabled = await _store.isAutoSyncEnabled(account.id);
+    _isLiveSyncEnabled = await _store.isLiveSyncEnabled(account.id);
     final lastMs = await _store.lastSyncedAtMs(account.id);
     _lastSyncedAtUtc = lastMs == null
         ? null
@@ -247,6 +292,7 @@ final class SyncViewModel extends ChangeNotifier {
     _retryTimer?.cancel();
     _isResyncQueued = false;
     _consecutiveFailures = 0;
+    _rateLimitedUntilUtc = null;
     _lastSyncedAtUtc = null;
     _conflictBackups = const <SyncConflictBackup>[];
     _status = const SyncIdle();
@@ -338,6 +384,16 @@ final class SyncViewModel extends ChangeNotifier {
   }) async {
     for (var attempt = 0; attempt < _maxCasAttempts; attempt++) {
       final dirtyCodes = Set<int>.of(_codeGen.dirtyCodes);
+      if (attempt == 0 && dirtyCodes.isEmpty && cachedEtag != null) {
+        final metaOutcome = await _checkRemoteUnchanged(
+          account: account,
+          deviceId: deviceId,
+          fileId: fileId,
+          cachedEtag: cachedEtag,
+        );
+        if (metaOutcome != null) return metaOutcome;
+      }
+
       final useIfNoneMatch = attempt == 0 && dirtyCodes.isEmpty
           ? cachedEtag
           : null;
@@ -386,6 +442,40 @@ final class SyncViewModel extends ChangeNotifier {
     return _fail(
       const SyncConflictRetryExhaustedFailure(attempts: _maxCasAttempts),
     );
+  }
+
+  /// Performs a 5-unit metadata check before downloading media when no local
+  /// edits are pending; returns a terminal [SyncStatus] if unchanged or missing,
+  /// or null when remote changed and full download is needed.
+  Future<SyncStatus?> _checkRemoteUnchanged({
+    required Account account,
+    required String deviceId,
+    required String fileId,
+    required String cachedEtag,
+  }) async {
+    final metaResult = await _remote.fetchFileMetadata(fileId);
+    switch (metaResult) {
+      case SyncErr(:final failure):
+        return _fail(failure);
+      case SyncOk(:final value):
+        if (value == null) {
+          await _store.setDriveFileId(account.id, null);
+          await _store.setLastSyncedEtag(account.id, null);
+          return _createInitialRemoteFile(account, deviceId);
+        }
+        if (value.etag.isNotEmpty && value.etag == cachedEtag) {
+          await _completeCycle(
+            accountId: account.id,
+            metadata: value,
+            pushedRevisions: const <int, int>{},
+            prunedTombstones: const <int>[],
+            pulledCount: 0,
+            didUpload: false,
+          );
+          return _status;
+        }
+        return null;
+    }
   }
 
   /// Returns the terminal [SyncStatus] when this attempt finished or failed,
@@ -523,6 +613,7 @@ final class SyncViewModel extends ChangeNotifier {
 
     _lastSyncedAtUtc = syncedAt;
     _consecutiveFailures = 0;
+    _rateLimitedUntilUtc = null;
     _pollingInterval = (pulledCount == 0 && !didUpload)
         ? Duration(
             minutes: min(
@@ -544,7 +635,24 @@ final class SyncViewModel extends ChangeNotifier {
 
   SyncStatus _fail(SyncFailure failure) {
     _consecutiveFailures++;
-    _setStatus(SyncFailed(failure: failure, lastSyncedAtUtc: _lastSyncedAtUtc));
+    var forceNotify = false;
+    if (failure is SyncRateLimitFailure) {
+      _rateLimitedUntilUtc = _now().toUtc().add(
+        Duration(seconds: failure.retryAfterSeconds),
+      );
+      _rateLimitNoticeMessage = failure.userMessage;
+      _rateLimitNoticeCount++;
+      forceNotify = true;
+    }
+    final next = SyncFailed(
+      failure: failure,
+      lastSyncedAtUtc: _lastSyncedAtUtc,
+    );
+    final changed = _status != next;
+    _status = next;
+    if (changed || forceNotify) {
+      _safeNotify();
+    }
     if (failure is! SyncAuthFailure && failure is! SyncConfigurationFailure) {
       _scheduleRetry(failure);
     }
@@ -575,7 +683,9 @@ final class SyncViewModel extends ChangeNotifier {
         _isDisposed) {
       return;
     }
-    final baseSeconds = _pollingInterval.inSeconds;
+    final baseSeconds = _isLiveSyncEnabled
+        ? _livePollingInterval.inSeconds
+        : _pollingInterval.inSeconds;
     final jitterSeconds = _random.nextInt(max(1, baseSeconds ~/ 6));
     _periodicTimer = Timer(
       Duration(seconds: baseSeconds + jitterSeconds),

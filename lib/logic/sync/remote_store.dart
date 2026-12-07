@@ -8,6 +8,10 @@ abstract interface class RemoteStore {
   /// Finds [fileName] inside the app-private store, returning null if absent.
   Future<SyncResult<RemoteFileMetadata?>> findSyncFile(String fileName);
 
+  /// Fetches lightweight metadata (`ETag`, `modifiedTime`) for [fileId]
+  /// without downloading media content; returns null when `404 Not Found`.
+  Future<SyncResult<RemoteFileMetadata?>> fetchFileMetadata(String fileId);
+
   /// Creates [fileName] with initial [contentJson] and returns its metadata.
   Future<SyncResult<RemoteFileMetadata>> createSyncFile(
     String fileName,

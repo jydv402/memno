@@ -186,6 +186,9 @@ final class _SyncControls extends StatelessWidget {
     final isAutoSync = context.select<SyncViewModel, bool>(
       (vm) => vm.isAutoSyncEnabled,
     );
+    final isLiveSync = context.select<SyncViewModel, bool>(
+      (vm) => vm.isLiveSyncEnabled,
+    );
     final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
     final backups = context.select<SyncViewModel, List<SyncConflictBackup>>(
       (vm) => vm.conflictBackups,
@@ -203,6 +206,17 @@ final class _SyncControls extends StatelessWidget {
             );
           },
         ),
+        if (isAutoSync)
+          SettingsTile(
+            title: "Live Sync",
+            subtitle: "Checks every 20s while open; pushes edits in 2s",
+            value: isLiveSync,
+            onChanged: (value) async {
+              await context.read<SyncViewModel>().setLiveSyncEnabled(
+                isEnabled: value,
+              );
+            },
+          ),
         SettingsTile(
           title: "Sync Now",
           subtitle: SyncStatusFormatter.describe(

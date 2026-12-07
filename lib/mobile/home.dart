@@ -9,6 +9,7 @@ import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/debouncer.dart';
 import 'package:memno/logic/functionality/note_list.dart';
 import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_failure.dart';
 import 'package:memno/logic/sync/models/sync_status.dart';
 import 'package:memno/logic/sync/sync_status_formatter.dart';
 import 'package:memno/logic/sync/sync_view_model.dart';
@@ -51,6 +52,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool isSearchBarVisible = false;
   final Debouncer _debouncer = Debouncer(const Duration(milliseconds: 300));
   StreamSubscription? _shareSubscription;
+  SyncViewModel? _watchedSync;
+  int _lastRateLimitNoticeCount = 0;
 
   @override
   void initState() {
@@ -58,6 +61,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _initShareIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkForUpdates());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final syncViewModel = Provider.of<SyncViewModel>(context, listen: false);
+    if (!identical(syncViewModel, _watchedSync)) {
+      _watchedSync?.removeListener(_onSyncChanged);
+      _watchedSync = syncViewModel;
+      _lastRateLimitNoticeCount = syncViewModel.rateLimitNoticeCount;
+      syncViewModel.addListener(_onSyncChanged);
+    }
+  }
+
+  void _onSyncChanged() {
+    final vm = _watchedSync;
+    if (vm == null || vm.rateLimitNoticeCount == _lastRateLimitNoticeCount) {
+      return;
+    }
+    _lastRateLimitNoticeCount = vm.rateLimitNoticeCount;
+    final message = vm.rateLimitNoticeMessage;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showToastMsg(context, message);
+    });
   }
 
   @override
@@ -112,6 +139,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _watchedSync?.removeListener(_onSyncChanged);
     _shareSubscription?.cancel();
     _debouncer.cancel();
     _searchController.dispose();
@@ -403,6 +431,11 @@ final class _MobileSyncStatusAction extends StatelessWidget {
     context.read<AppSettings>().triggerHaptic();
     final result = await context.read<SyncViewModel>().syncNow();
     if (!context.mounted) return;
+    if (result case SyncFailed(
+      :final failure,
+    ) when failure is SyncRateLimitFailure) {
+      return;
+    }
     showToastMsg(
       context,
       SyncStatusFormatter.describe(result, nowUtc: DateTime.now().toUtc()),

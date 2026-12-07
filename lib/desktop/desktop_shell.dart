@@ -9,6 +9,7 @@ import 'package:memno/desktop/components/desktop_dock.dart';
 import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/note_list.dart';
 import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
+import 'package:memno/logic/sync/models/sync_failure.dart';
 import 'package:memno/logic/sync/models/sync_status.dart';
 import 'package:memno/logic/sync/sync_status_formatter.dart';
 import 'package:memno/logic/sync/sync_view_model.dart';
@@ -42,6 +43,8 @@ class _DesktopShellState extends State<DesktopShell>
   /// Dock destination currently active, indexed like [NoteFilter.values]
   /// (0: all, 1: liked, 2: empty) with 3 as a pseudo-destination for Settings.
   int _selectedDestination = 0;
+  SyncViewModel? _watchedSync;
+  int _lastRateLimitNoticeCount = 0;
 
   @override
   void initState() {
@@ -50,8 +53,33 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final syncViewModel = Provider.of<SyncViewModel>(context, listen: false);
+    if (!identical(syncViewModel, _watchedSync)) {
+      _watchedSync?.removeListener(_onSyncChanged);
+      _watchedSync = syncViewModel;
+      _lastRateLimitNoticeCount = syncViewModel.rateLimitNoticeCount;
+      syncViewModel.addListener(_onSyncChanged);
+    }
+  }
+
+  void _onSyncChanged() {
+    final vm = _watchedSync;
+    if (vm == null || vm.rateLimitNoticeCount == _lastRateLimitNoticeCount) {
+      return;
+    }
+    _lastRateLimitNoticeCount = vm.rateLimitNoticeCount;
+    final message = vm.rateLimitNoticeMessage;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) showDesktopNotification(context, message);
+    });
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _watchedSync?.removeListener(_onSyncChanged);
     super.dispose();
   }
 
@@ -505,6 +533,11 @@ final class _DesktopSyncStatusButton extends StatelessWidget {
   Future<void> _syncNow(BuildContext context) async {
     final result = await context.read<SyncViewModel>().syncNow();
     if (!context.mounted) return;
+    if (result case SyncFailed(
+      :final failure,
+    ) when failure is SyncRateLimitFailure) {
+      return;
+    }
     showDesktopNotification(
       context,
       SyncStatusFormatter.describe(result, nowUtc: DateTime.now().toUtc()),

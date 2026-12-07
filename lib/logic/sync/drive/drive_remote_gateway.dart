@@ -49,11 +49,14 @@ final class DriveRemoteGateway implements RemoteStore {
         if (fileId == null) {
           return const SyncOk<RemoteFileMetadata?>(null);
         }
-        return _fetchMetadata(fileId);
+        return fetchFileMetadata(fileId);
     }
   }
 
-  Future<SyncResult<RemoteFileMetadata?>> _fetchMetadata(String fileId) async {
+  @override
+  Future<SyncResult<RemoteFileMetadata?>> fetchFileMetadata(
+    String fileId,
+  ) async {
     final metaUri = Uri.parse('${DriveConstants.filesApiBase}/$fileId').replace(
       queryParameters: <String, String>{'fields': DriveConstants.fileFields},
     );
@@ -250,20 +253,68 @@ final class DriveRemoteGateway implements RemoteStore {
 
   SyncFailure _mapHttpFailure(http.Response response) {
     final status = response.statusCode;
-    if (status == 401 || status == 403) {
-      return SyncAuthFailure(
-        reason: 'HTTP $status from Drive',
-        requiresReauth: status == 401,
+    if (status == 429) {
+      return SyncRateLimitFailure(
+        retryAfterSeconds: _parseRetryAfterSeconds(response, fallback: 60),
       );
     }
-    if (status == 429) {
-      final retryHeader = response.headers['retry-after'];
-      final retrySeconds = retryHeader == null
-          ? 60
-          : (int.tryParse(retryHeader) ?? 60);
-      return SyncRateLimitFailure(retryAfterSeconds: retrySeconds);
+    if (status == 403) {
+      final rateReason = _extractRateLimitReason(response.body);
+      if (rateReason != null) {
+        final fallbackSeconds = rateReason == 'dailyLimitExceeded' ? 300 : 60;
+        return SyncRateLimitFailure(
+          retryAfterSeconds: _parseRetryAfterSeconds(
+            response,
+            fallback: fallbackSeconds,
+          ),
+        );
+      }
+      return const SyncAuthFailure(
+        reason: 'HTTP 403 from Drive',
+        requiresReauth: false,
+      );
+    }
+    if (status == 401) {
+      return const SyncAuthFailure(
+        reason: 'HTTP 401 from Drive',
+        requiresReauth: true,
+      );
     }
     return SyncNetworkFailure('Drive HTTP $status');
+  }
+
+  int _parseRetryAfterSeconds(http.Response response, {required int fallback}) {
+    final retryHeader = response.headers['retry-after'];
+    if (retryHeader == null) return fallback;
+    final parsed = int.tryParse(retryHeader);
+    return parsed != null && parsed > 0 ? parsed : fallback;
+  }
+
+  String? _extractRateLimitReason(String body) {
+    const rateReasons = <String>{
+      'rateLimitExceeded',
+      'userRateLimitExceeded',
+      'quotaExceeded',
+      'dailyLimitExceeded',
+      'sharingRateLimitExceeded',
+    };
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<Object?, Object?>) return null;
+      final error = decoded['error'];
+      if (error is! Map<Object?, Object?>) return null;
+      final errors = error['errors'];
+      if (errors is! List<Object?>) return null;
+      for (final item in errors) {
+        if (item is Map<Object?, Object?> && item['reason'] is String) {
+          final reason = item['reason'] as String;
+          if (rateReasons.contains(reason)) return reason;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   String? _extractFirstFileId(String body) {

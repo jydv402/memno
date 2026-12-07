@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:googleapis_auth/auth_io.dart' as gapis;
 import 'package:http/http.dart' as http;
@@ -27,6 +28,8 @@ final class GoogleAuthDesktop implements SyncAuth {
   static const String _accountKey = 'memno.sync.account';
 
   static const List<String> _scopes = [...syncScopes, 'openid', 'email'];
+
+  static const String _postAuthAssetPath = 'assets/post_auth.html';
 
   final FlutterSecureStorage _storage = const FlutterSecureStorage();
   gapis.AuthClient? _client;
@@ -90,17 +93,24 @@ final class GoogleAuthDesktop implements SyncAuth {
     // (ERR_UNSAFE_PORT) and the consent would complete with no way to
     // deliver the authorization code back to the app.
     final listenPort = await pickConsentRedirectPort();
-    final client = await gapis.clientViaUserConsent(_clientId, _scopes, (uri) {
-      unawaited(
-        launchUrl(
-          Uri.parse(uri),
-          mode: LaunchMode.externalApplication,
-        ).catchError((Object e) {
-          debugPrint('Opening browser for consent failed: $e');
-          return false;
-        }),
-      );
-    }, listenPort: listenPort);
+    final postAuthPage = await _loadPostAuthHtml();
+    final client = await gapis.clientViaUserConsent(
+      _clientId,
+      _scopes,
+      (uri) {
+        unawaited(
+          launchUrl(
+            Uri.parse(uri),
+            mode: LaunchMode.externalApplication,
+          ).catchError((Object e) {
+            debugPrint('Opening browser for consent failed: $e');
+            return false;
+          }),
+        );
+      },
+      listenPort: listenPort,
+      customPostAuthPage: postAuthPage,
+    );
     final credentials = client.credentials;
     await _storage.write(
       key: _refreshTokenKey,
@@ -158,6 +168,15 @@ final class GoogleAuthDesktop implements SyncAuth {
       );
     } catch (e) {
       debugPrint('Id token unreadable: $e');
+      return null;
+    }
+  }
+
+  Future<String?> _loadPostAuthHtml() async {
+    try {
+      return await rootBundle.loadString(_postAuthAssetPath);
+    } catch (e, st) {
+      debugPrint('Post-auth HTML asset unreadable: $e\n$st');
       return null;
     }
   }

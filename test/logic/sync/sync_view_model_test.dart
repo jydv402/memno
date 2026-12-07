@@ -26,6 +26,7 @@ final class _InMemorySyncStateStore implements SyncStateStore {
   final Map<String, String> _etags = {};
   final Map<String, int> _lastSynced = {};
   final Map<String, bool> _autoSync = {};
+  final Map<String, bool> _liveSync = {};
   final Map<String, List<SyncConflictBackup>> _backups = {};
 
   @override
@@ -91,6 +92,16 @@ final class _InMemorySyncStateStore implements SyncStateStore {
   }) async => _autoSync[accountId] = isEnabled;
 
   @override
+  Future<bool> isLiveSyncEnabled(String accountId) async =>
+      _liveSync[accountId] ?? true;
+
+  @override
+  Future<void> setLiveSyncEnabled(
+    String accountId, {
+    required bool isEnabled,
+  }) async => _liveSync[accountId] = isEnabled;
+
+  @override
   Future<List<SyncConflictBackup>> conflictBackups(String accountId) async =>
       _backups[accountId] ?? const [];
 
@@ -130,6 +141,8 @@ final class _FakeRemoteStore implements RemoteStore {
   String? contentJson;
   int version = 0;
   int failNextUploadsWith412 = 0;
+  int metadataCalls = 0;
+  int downloadCalls = 0;
   SyncFailure? forcedError;
 
   String get currentEtag => '"v$version"';
@@ -139,6 +152,16 @@ final class _FakeRemoteStore implements RemoteStore {
     if (forcedError != null) return SyncErr(forcedError!);
     if (fileId == null) return const SyncOk(null);
     return SyncOk(RemoteFileMetadata(fileId: fileId!, etag: currentEtag));
+  }
+
+  @override
+  Future<SyncResult<RemoteFileMetadata?>> fetchFileMetadata(
+    String fileId,
+  ) async {
+    metadataCalls++;
+    if (forcedError != null) return SyncErr(forcedError!);
+    if (this.fileId != fileId) return const SyncOk(null);
+    return SyncOk(RemoteFileMetadata(fileId: fileId, etag: currentEtag));
   }
 
   @override
@@ -158,6 +181,7 @@ final class _FakeRemoteStore implements RemoteStore {
     String fileId, {
     String? ifNoneMatchEtag,
   }) async {
+    downloadCalls++;
     if (forcedError != null) return SyncErr(forcedError!);
     if (this.fileId != fileId || contentJson == null) {
       return const SyncOk(RemoteDownloadNotFound());
@@ -367,4 +391,109 @@ void main() {
     vm.dispose();
     auth.dispose();
   });
+
+  test(
+    'enforces cooldown and emits rate-limit notice on quota errors',
+    () async {
+      final store = _InMemorySyncStateStore();
+      await store.setAutoSyncEnabled('u1', isEnabled: false);
+      final remote = _FakeRemoteStore()
+        ..forcedError = const SyncRateLimitFailure(retryAfterSeconds: 60);
+
+      var clockMs = 1760000200000;
+      DateTime now() =>
+          DateTime.fromMillisecondsSinceEpoch(clockMs, isUtc: true);
+
+      final codeGen = CodeGen(syncStore: store, now: now, autoInit: false);
+      await codeGen.init();
+      final auth = SyncAuthViewModel(_FakeSyncAuth());
+      await auth.load();
+
+      final vm = SyncViewModel(
+        codeGen: codeGen,
+        authViewModel: auth,
+        remote: remote,
+        store: store,
+        now: now,
+      );
+
+      final first = await vm.syncNow(isManual: true);
+      expect(first, isA<SyncFailed>());
+      expect(vm.isRateLimited, isTrue);
+      expect(vm.rateLimitNoticeCount, 1);
+      expect(
+        vm.rateLimitNoticeMessage,
+        'Sync is not available at the moment and will be available soon.',
+      );
+
+      // During cooldown: auto sync is suppressed without incrementing notice;
+      // manual sync still notifies without hitting remote.
+      remote.forcedError = null;
+      await vm.syncNow(isManual: false);
+      expect(vm.rateLimitNoticeCount, 1);
+      expect(remote.fileId, isNull);
+
+      await vm.syncNow(isManual: true);
+      expect(vm.rateLimitNoticeCount, 2);
+      expect(remote.fileId, isNull);
+
+      // Once cooldown expires, sync resumes and clears cooldown.
+      clockMs += 61000;
+      expect(vm.isRateLimited, isFalse);
+      final recovered = await vm.syncNow(isManual: true);
+      expect(recovered, isA<SyncSucceeded>());
+      expect(remote.fileId, isNotNull);
+
+      vm.dispose();
+      auth.dispose();
+    },
+  );
+
+  test(
+    'idle checks use lightweight metadata without downloading media',
+    () async {
+      final store = _InMemorySyncStateStore();
+      await store.setAutoSyncEnabled('u1', isEnabled: false);
+      final remote = _FakeRemoteStore();
+      var clockMs = 1760000300000;
+      DateTime now() =>
+          DateTime.fromMillisecondsSinceEpoch(clockMs, isUtc: true);
+
+      final codeGen = CodeGen(syncStore: store, now: now, autoInit: false);
+      await codeGen.init();
+      final code = await codeGen.generateCode();
+      await codeGen.addHead(code, 'Metadata Only Check');
+
+      final auth = SyncAuthViewModel(_FakeSyncAuth());
+      await auth.load();
+      final vm = SyncViewModel(
+        codeGen: codeGen,
+        authViewModel: auth,
+        remote: remote,
+        store: store,
+        now: now,
+      );
+
+      await vm.syncNow(isManual: true);
+      expect(remote.downloadCalls, 0);
+
+      // Idle sync with matching ETag should only call fetchFileMetadata.
+      clockMs += 1000;
+      final idleStatus = await vm.syncNow(isManual: true);
+      expect(idleStatus, isA<SyncSucceeded>());
+      expect(remote.metadataCalls, 1);
+      expect(remote.downloadCalls, 0);
+
+      // When remote ETag advances, downloadSyncFile runs.
+      remote.version++;
+      clockMs += 1000;
+      final pullStatus = await vm.syncNow(isManual: true);
+      expect(pullStatus, isA<SyncSucceeded>());
+      expect(remote.metadataCalls, 2);
+      expect(remote.downloadCalls, 1);
+
+      vm.dispose();
+      auth.dispose();
+    },
+  );
 }

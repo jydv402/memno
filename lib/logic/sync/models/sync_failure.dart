@@ -48,8 +48,12 @@ final class SyncNetworkFailure extends SyncFailure {
   String get userMessage => 'Could not reach Google Drive. Check connection.';
 }
 
-/// Google Drive API rate limit (`429`) or quota exhaustion occurred.
+/// Google Drive API rate limit (`429` or `403` quota/rate reason) occurred.
 final class SyncRateLimitFailure extends SyncFailure {
+  /// Default user-facing message shown when Drive quota/rate limits trigger.
+  static const String defaultUserMessage =
+      'Sync is not available at the moment and will be available soon.';
+
   /// Suggested wait window before retrying, in whole seconds.
   final int retryAfterSeconds;
 
@@ -60,7 +64,7 @@ final class SyncRateLimitFailure extends SyncFailure {
   String get code => 'sync_rate_limited';
 
   @override
-  String get userMessage => 'Sync paused briefly due to Drive rate limit.';
+  String get userMessage => defaultUserMessage;
 }
 
 /// Local or remote payload could not be parsed or persisted safely.

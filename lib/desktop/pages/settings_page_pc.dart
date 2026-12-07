@@ -634,6 +634,9 @@ final class _DesktopSyncDetails extends StatelessWidget {
     final isAutoSync = context.select<SyncViewModel, bool>(
       (vm) => vm.isAutoSyncEnabled,
     );
+    final isLiveSync = context.select<SyncViewModel, bool>(
+      (vm) => vm.isLiveSyncEnabled,
+    );
     final status = context.select<SyncViewModel, SyncStatus>((vm) => vm.status);
     final backups = context.select<SyncViewModel, List<SyncConflictBackup>>(
       (vm) => vm.conflictBackups,
@@ -664,6 +667,24 @@ final class _DesktopSyncDetails extends StatelessWidget {
             ),
           ),
         ),
+        if (isAutoSync) ...[
+          const SizedBox(height: 12),
+          _TitleControlRow(
+            title: 'Live Sync (20s checks while open)',
+            control: Switch(
+              value: isLiveSync,
+              onChanged: (value) => context
+                  .read<SyncViewModel>()
+                  .setLiveSyncEnabled(isEnabled: value),
+              activeThumbColor: colors.accnt,
+              activeTrackColor: colors.accnt.withValues(alpha: 0.3),
+              inactiveThumbColor: colors.thumbClr,
+              trackOutlineColor: WidgetStateProperty.all(
+                colors.switchTrackOutlineClr,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         Row(
           children: [

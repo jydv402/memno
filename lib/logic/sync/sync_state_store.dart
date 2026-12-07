@@ -42,6 +42,13 @@ abstract interface class SyncStateStore {
   /// Persists the automatic-sync preference for [accountId].
   Future<void> setAutoSyncEnabled(String accountId, {required bool isEnabled});
 
+  /// Whether foreground live-sync polling is enabled for [accountId]
+  /// (defaults to true).
+  Future<bool> isLiveSyncEnabled(String accountId);
+
+  /// Persists the foreground live-sync preference for [accountId].
+  Future<void> setLiveSyncEnabled(String accountId, {required bool isEnabled});
+
   /// Locally preserved conflict backups for [accountId].
   Future<List<SyncConflictBackup>> conflictBackups(String accountId);
 

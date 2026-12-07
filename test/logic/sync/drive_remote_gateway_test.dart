@@ -209,6 +209,32 @@ void main() {
           netAuth,
         ).findSyncFile('memno.sync.json');
         expect((netRes as SyncErr).failure, isA<SyncNetworkFailure>());
+
+        final quota403Auth = _FakeSyncAuth(
+          (_) async => http.Response(
+            jsonEncode({
+              'error': {
+                'code': 403,
+                'errors': [
+                  {'reason': 'userRateLimitExceeded'},
+                ],
+              },
+            }),
+            403,
+          ),
+        );
+        final quotaRes = await DriveRemoteGateway(
+          quota403Auth,
+        ).findSyncFile('memno.sync.json');
+        expect((quotaRes as SyncErr).failure, isA<SyncRateLimitFailure>());
+
+        final plain403Auth = _FakeSyncAuth(
+          (_) async => http.Response('forbidden', 403),
+        );
+        final plainRes = await DriveRemoteGateway(
+          plain403Auth,
+        ).findSyncFile('memno.sync.json');
+        expect((plainRes as SyncErr).failure, isA<SyncAuthFailure>());
       },
     );
   });
