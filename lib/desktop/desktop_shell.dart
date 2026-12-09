@@ -1,11 +1,11 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:memno/desktop/components/desktop_dock.dart';
+import 'package:memno/desktop/components/desktop_notification.dart';
 import 'package:memno/desktop/pages/home_page_pc.dart';
 import 'package:memno/desktop/pages/note_page_pc.dart';
-import 'package:memno/desktop/components/desktop_notification.dart';
 import 'package:memno/desktop/pages/search_overlay_pc.dart';
 import 'package:memno/desktop/pages/settings_page_pc.dart';
-import 'package:memno/desktop/components/desktop_dock.dart';
 import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/note_list.dart';
 import 'package:memno/logic/sync/auth/sync_auth_view_model.dart';
@@ -235,8 +235,8 @@ class _DesktopShellState extends State<DesktopShell>
                   // Sits in the corner rather than inside the dock so it stays
                   // discoverable even while the dock is collapsed to a pill.
                   Positioned(
-                    bottom: 24,
-                    left: 24,
+                    bottom: 12,
+                    left: 12,
                     child: IconButton(
                       tooltip: 'Keyboard Shortcuts',
                       icon: Icon(
@@ -268,8 +268,8 @@ class _DesktopShellState extends State<DesktopShell>
                   ),
 
                   const Positioned(
-                    bottom: 24,
-                    right: 24,
+                    bottom: 60,
+                    left: 12,
                     child: _DesktopSyncStatusButton(),
                   ),
                 ],
@@ -511,7 +511,7 @@ final class _DesktopSyncStatusButton extends StatelessWidget {
       ),
       SyncIdle() || SyncSucceeded() => IconButton(
         tooltip:
-            '${SyncStatusFormatter.describe(status, nowUtc: DateTime.now().toUtc())} — Click to sync now',
+            '${SyncStatusFormatter.describe(status, nowUtc: DateTime.now().toUtc())} - Click to sync now',
         icon: Icon(
           Icons.cloud_done_outlined,
           color: colors.textClr.withValues(alpha: 0.5),

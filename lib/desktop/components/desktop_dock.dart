@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:memno/logic/theme/app_settings.dart';
@@ -259,19 +260,19 @@ class _DesktopDockState extends State<DesktopDock> {
     if (placement == 'bottom') {
       left = 0;
       right = 0;
-      bottom = 20.0;
+      bottom = 12.0;
     } else if (placement == 'top') {
       left = 0;
       right = 0;
-      top = 20.0;
+      top = 12.0;
     } else if (placement == 'left') {
       top = 0;
       bottom = 0;
-      left = 20.0;
+      left = 12.0;
     } else if (placement == 'right') {
       top = 0;
       bottom = 0;
-      right = 20.0;
+      right = 12.0;
     }
 
     return Stack(

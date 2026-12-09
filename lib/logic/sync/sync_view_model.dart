@@ -3,7 +3,6 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
-
 import 'package:memno/logic/functionality/code_gen.dart';
 import 'package:memno/logic/functionality/debouncer.dart';
 
@@ -50,7 +49,7 @@ final class SyncViewModel extends ChangeNotifier {
 
   String? _boundAccountId;
   bool _isAutoSyncEnabled = true;
-  bool _isLiveSyncEnabled = true;
+  bool _isLiveSyncEnabled = false;
   DateTime? _lastSyncedAtUtc;
   SyncStatus _status = const SyncIdle();
   List<SyncConflictBackup> _conflictBackups = const <SyncConflictBackup>[];

@@ -1,8 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:memno/mobile/components/settings_tile.dart';
-import 'package:memno/mobile/components/settings_title.dart';
-import 'package:memno/mobile/components/haptic_app_bar.dart';
-import 'package:memno/mobile/components/show_toast.dart';
 import 'package:memno/logic/functionality/check_update.dart';
 import 'package:memno/logic/functionality/import_export.dart';
 import 'package:memno/logic/functionality/preview_map.dart';
@@ -11,9 +7,12 @@ import 'package:memno/logic/sync/models/sync_conflict_backup.dart';
 import 'package:memno/logic/sync/models/sync_status.dart';
 import 'package:memno/logic/sync/sync_status_formatter.dart';
 import 'package:memno/logic/sync/sync_view_model.dart';
-
 import 'package:memno/logic/theme/app_colors.dart';
 import 'package:memno/logic/theme/app_settings.dart';
+import 'package:memno/mobile/components/haptic_app_bar.dart';
+import 'package:memno/mobile/components/settings_tile.dart';
+import 'package:memno/mobile/components/settings_title.dart';
+import 'package:memno/mobile/components/show_toast.dart';
 import 'package:provider/provider.dart';
 import 'package:update_checker_bottom_sheet/update_checker_bottom_sheet.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -209,7 +208,7 @@ final class _SyncControls extends StatelessWidget {
         if (isAutoSync)
           SettingsTile(
             title: "Live Sync",
-            subtitle: "Checks every 20s while open; pushes edits in 2s",
+            subtitle: "Checks every 20s while open",
             value: isLiveSync,
             onChanged: (value) async {
               await context.read<SyncViewModel>().setLiveSyncEnabled(
