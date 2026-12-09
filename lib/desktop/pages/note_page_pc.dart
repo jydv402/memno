@@ -1,5 +1,7 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:ui';
+
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:memno/desktop/components/desktop_notification.dart';
 import 'package:memno/desktop/components/note_card.dart';
 import 'package:memno/logic/functionality/code_gen.dart';
@@ -444,10 +446,14 @@ class _EmptyNoteState extends StatelessWidget {
   }
 }
 
-/// Floating bottom input bar for adding/editing entries or the title.
+/// Floating, centered input bar for adding/editing entries or the title.
 ///
-/// The parent owns the [EditMode] switch and passes the resulting hint text
-/// and confirm-button color; this widget only handles layout and shortcuts.
+/// Renders a spotlight-style blurred backdrop over the page; tapping it,
+/// pressing Esc, or the cancel button all dismiss the bar. The bar itself is a
+/// 56px-minimum pill matching the desktop search bar: it starts at a single
+/// line and grows with multi-line input. The parent owns the [EditMode] switch
+/// and passes the resulting hint text and confirm-button color; this widget
+/// only handles layout and shortcuts.
 class _NoteInputBar extends StatelessWidget {
   const _NoteInputBar({
     required this.controller,
@@ -469,82 +475,103 @@ class _NoteInputBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Provider.of<AppColors>(context);
     final screenWidth = MediaQuery.of(context).size.width;
-    final barWidth = (screenWidth - 100).clamp(300.0, 600.0);
+    final barWidth = (screenWidth - 100).clamp(300.0, 560.0);
 
-    return Positioned(
-      bottom: 24,
-      left: 0,
-      right: 0,
-      child: Center(
-        child: Container(
-          width: barWidth,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: colors.bgClr,
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: colors.pill.withValues(alpha: 0.4)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.12),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          //  Blurred Backdrop
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onCancel,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                child: ColoredBox(color: Colors.black.withValues(alpha: 0.3)),
               ),
-            ],
+            ),
           ),
-          child: Row(
-            children: [
-              // Input field
-              Expanded(
-                child: CallbackShortcuts(
-                  bindings: {
-                    const SingleActivator(
-                      LogicalKeyboardKey.enter,
-                      control: true,
-                    ): onConfirm,
-                    const SingleActivator(LogicalKeyboardKey.escape): onCancel,
-                  },
-                  child: TextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    maxLines: null,
-                    style: TextStyle(
-                      fontFamily: 'GoogleSans',
-                      fontSize: 14,
-                      color: colors.textClr,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: hintText,
-                      hintStyle: TextStyle(
-                        fontFamily: 'GoogleSans',
-                        fontSize: 14,
-                        color: colors.textClr.withValues(alpha: 0.4),
+
+          //  Centered Input Bar
+          Center(
+            child: Container(
+              width: barWidth,
+              constraints: const BoxConstraints(minHeight: 56),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+              decoration: BoxDecoration(
+                color: colors.box,
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: colors.pill.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                spacing: 8,
+                children: [
+                  // Input field
+                  Expanded(
+                    child: CallbackShortcuts(
+                      bindings: {
+                        const SingleActivator(
+                          LogicalKeyboardKey.enter,
+                          control: true,
+                        ): onConfirm,
+                        const SingleActivator(LogicalKeyboardKey.escape):
+                            onCancel,
+                      },
+                      child: TextField(
+                        controller: controller,
+                        focusNode: focusNode,
+                        minLines: 1,
+                        maxLines: null,
+                        style: TextStyle(
+                          fontFamily: 'GoogleSans',
+                          fontSize: 16,
+                          color: colors.textClr,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: hintText,
+                          hintStyle: TextStyle(
+                            fontFamily: 'GoogleSans',
+                            fontSize: 16,
+                            color: colors.textClr.withValues(alpha: 0.4),
+                          ),
+                          isDense: true,
+                          contentPadding: EdgeInsets.zero,
+                          border: InputBorder.none,
+                        ),
                       ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      border: InputBorder.none,
                     ),
                   ),
-                ),
-              ),
 
-              // Confirm button
-              IconButton(
-                icon: Icon(Icons.check_rounded, color: confirmColor),
-                onPressed: onConfirm,
-                tooltip: 'Confirm (Ctrl+Enter)',
-              ),
+                  // Confirm button
+                  IconButton(
+                    icon: Icon(
+                      Icons.check_rounded,
+                      color: confirmColor,
+                      size: 20,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    onPressed: onConfirm,
+                    tooltip: 'Confirm (Ctrl+Enter)',
+                  ),
 
-              // Cancel button
-              IconButton(
-                icon: Icon(Icons.close_rounded, color: colors.dangerClr),
-                onPressed: onCancel,
-                tooltip: 'Cancel (Esc)',
+                  // Cancel button
+                  IconButton(
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: colors.dangerClr,
+                      size: 20,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    onPressed: onCancel,
+                    tooltip: 'Cancel (Esc)',
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
